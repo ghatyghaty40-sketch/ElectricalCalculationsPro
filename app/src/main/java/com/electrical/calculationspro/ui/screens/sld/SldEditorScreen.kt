@@ -1,4 +1,3 @@
-// app/src/main/java/com/electrical/calculationspro/ui/screens/sld/SldEditorScreen.kt
 
 package com.electrical.calculationspro.ui.screens.sld
 
@@ -25,7 +24,6 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.consume
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
@@ -81,7 +79,10 @@ private data class SymbolBounds(
     val halfHeight: Float
 )
 
-private fun isValidBusbarPair(first: SldNode, second: SldNode): Boolean {
+private fun isValidBusbarPair(
+    first: SldNode,
+    second: SldNode
+): Boolean {
     return (first.type == SldNodeType.PANEL && second.type == SldNodeType.BUS) ||
         (first.type == SldNodeType.BUS && second.type == SldNodeType.PANEL) ||
         (first.type == SldNodeType.PANEL && second.type == SldNodeType.BREAKER) ||
@@ -94,103 +95,130 @@ private fun buildPanelDrawingGeometry(
     network: SldNetwork
 ): List<PanelDrawingGeometry> {
     val nodesById = network.nodes.associateBy { it.id }
+
     val busbarConnections = network.connections.filter {
         it.connectionType == SldConnectionType.BUSBAR
     }
+
     val geometries = mutableListOf<PanelDrawingGeometry>()
     val assignedMembers = mutableSetOf<String>()
 
-    network.nodes.filter { it.type == SldNodeType.PANEL }.forEach { panel ->
-        if (panel.id in assignedMembers) return@forEach
+    network.nodes
+        .filter { it.type == SldNodeType.PANEL }
+        .forEach { panel ->
 
-        val members = linkedSetOf(panel.id)
-        var changed: Boolean
+            if (panel.id in assignedMembers) return@forEach
 
-        do {
-            changed = false
+            val members = linkedSetOf(panel.id)
+            var changed: Boolean
 
-            busbarConnections.forEach connectionLoop@{ connection ->
-                val from = nodesById[connection.fromNodeId]
-                    ?: return@connectionLoop
-                val to = nodesById[connection.toNodeId]
-                    ?: return@connectionLoop
+            do {
+                changed = false
 
-                if (!isValidBusbarPair(from, to)) return@connectionLoop
+                busbarConnections.forEach connectionLoop@{ connection ->
+                    val from = nodesById[connection.fromNodeId]
+                        ?: return@connectionLoop
 
-                if (from.id in members && to.id !in members) {
-                    members.add(to.id)
-                    changed = true
+                    val to = nodesById[connection.toNodeId]
+                        ?: return@connectionLoop
+
+                    if (!isValidBusbarPair(from, to)) {
+                        return@connectionLoop
+                    }
+
+                    if (from.id in members && to.id !in members) {
+                        members.add(to.id)
+                        changed = true
+                    }
+
+                    if (to.id in members && from.id !in members) {
+                        members.add(from.id)
+                        changed = true
+                    }
                 }
+            } while (changed)
 
-                if (to.id in members && from.id !in members) {
-                    members.add(from.id)
-                    changed = true
-                }
+            assignedMembers.addAll(members)
+
+            val memberNodes = members.mapNotNull(nodesById::get)
+
+            if (memberNodes.isEmpty()) return@forEach
+
+            val breakers = memberNodes
+                .filter { it.type == SldNodeType.BREAKER }
+                .sortedWith(
+                    compareBy<SldNode> { it.x }
+                        .thenBy { it.y }
+                        .thenBy { it.name }
+                )
+
+            val busNodes = memberNodes.filter {
+                it.type == SldNodeType.BUS
             }
-        } while (changed)
 
-        assignedMembers.addAll(members)
+            val minX = memberNodes.minOf { it.x }
+            val minY = memberNodes.minOf { it.y }
+            val maxX = memberNodes.maxOf {
+                it.x + SLD_NODE_WIDTH
+            }
+            val maxY = memberNodes.maxOf {
+                it.y + SLD_NODE_HEIGHT
+            }
 
-        val memberNodes = members.mapNotNull(nodesById::get)
-        if (memberNodes.isEmpty()) return@forEach
+            val busY = when {
+                busNodes.isNotEmpty() ->
+                    busNodes
+                        .map { it.y + SLD_SYMBOL_CENTER_Y }
+                        .average()
+                        .toFloat()
 
-        val breakers = memberNodes
-            .filter { it.type == SldNodeType.BREAKER }
-            .sortedWith(
-                compareBy<SldNode> { it.x }
-                    .thenBy { it.y }
-                    .thenBy { it.name }
+                breakers.isNotEmpty() ->
+                    breakers.minOf {
+                        it.y + SLD_SYMBOL_CENTER_Y
+                    }
+
+                else -> panel.y + SLD_SYMBOL_CENTER_Y
+            }
+
+            val busReferenceXs =
+                listOf(panel.x + SLD_NODE_WIDTH / 2f) +
+                    busNodes.map {
+                        it.x + SLD_NODE_WIDTH / 2f
+                    } +
+                    breakers.map {
+                        it.x + SLD_NODE_WIDTH / 2f
+                    }
+
+            geometries.add(
+                PanelDrawingGeometry(
+                    panelId = panel.id,
+                    memberIds = members,
+                    left = minX - SLD_PANEL_MARGIN_X,
+                    top = minY - SLD_PANEL_MARGIN_Y,
+                    right = maxOf(
+                        minX - SLD_PANEL_MARGIN_X +
+                            SLD_PANEL_MIN_WIDTH,
+                        maxX + SLD_PANEL_MARGIN_X
+                    ),
+                    bottom = maxOf(
+                        minY - SLD_PANEL_MARGIN_Y +
+                            SLD_PANEL_MIN_HEIGHT,
+                        maxY + SLD_PANEL_MARGIN_Y
+                    ),
+                    busY = busY,
+                    busStartX = minOf(
+                        busReferenceXs.minOrNull() ?: panel.x,
+                        minX + SLD_PANEL_MARGIN_X
+                    ),
+                    busEndX = maxOf(
+                        busReferenceXs.maxOrNull()
+                            ?: (panel.x + SLD_NODE_WIDTH),
+                        maxX - SLD_PANEL_MARGIN_X
+                    ),
+                    breakerIds = breakers.map { it.id }
+                )
             )
-
-        val busNodes = memberNodes.filter { it.type == SldNodeType.BUS }
-        val minX = memberNodes.minOf { it.x }
-        val minY = memberNodes.minOf { it.y }
-        val maxX = memberNodes.maxOf { it.x + SLD_NODE_WIDTH }
-        val maxY = memberNodes.maxOf { it.y + SLD_NODE_HEIGHT }
-
-        val busY = when {
-            busNodes.isNotEmpty() ->
-                busNodes.map { it.y + SLD_SYMBOL_CENTER_Y }.average().toFloat()
-
-            breakers.isNotEmpty() ->
-                breakers.minOf { it.y + SLD_SYMBOL_CENTER_Y }
-
-            else -> panel.y + SLD_SYMBOL_CENTER_Y
         }
-
-        val busReferenceXs =
-            listOf(panel.x + SLD_NODE_WIDTH / 2f) +
-                busNodes.map { it.x + SLD_NODE_WIDTH / 2f } +
-                breakers.map { it.x + SLD_NODE_WIDTH / 2f }
-
-        geometries.add(
-            PanelDrawingGeometry(
-                panelId = panel.id,
-                memberIds = members,
-                left = minX - SLD_PANEL_MARGIN_X,
-                top = minY - SLD_PANEL_MARGIN_Y,
-                right = maxOf(
-                    minX - SLD_PANEL_MARGIN_X + SLD_PANEL_MIN_WIDTH,
-                    maxX + SLD_PANEL_MARGIN_X
-                ),
-                bottom = maxOf(
-                    minY - SLD_PANEL_MARGIN_Y + SLD_PANEL_MIN_HEIGHT,
-                    maxY + SLD_PANEL_MARGIN_Y
-                ),
-                busY = busY,
-                busStartX = minOf(
-                    busReferenceXs.minOrNull() ?: panel.x,
-                    minX + SLD_PANEL_MARGIN_X
-                ),
-                busEndX = maxOf(
-                    busReferenceXs.maxOrNull()
-                        ?: (panel.x + SLD_NODE_WIDTH),
-                    maxX - SLD_PANEL_MARGIN_X
-                ),
-                breakerIds = breakers.map { it.id }
-            )
-        )
-    }
 
     return geometries
 }
@@ -213,7 +241,10 @@ private fun isBreakerHorizontal(
     val connectedNodes = network.connections
         .filter {
             it.connectionType == SldConnectionType.CABLE &&
-                (it.fromNodeId == node.id || it.toNodeId == node.id)
+                (
+                    it.fromNodeId == node.id ||
+                        it.toNodeId == node.id
+                    )
         }
         .mapNotNull { connection ->
             nodesById[
@@ -252,11 +283,19 @@ private fun symbolBounds(
             SymbolBounds(center, 35f, 22f)
 
         SldNodeType.BUS ->
-            SymbolBounds(center, SLD_NODE_WIDTH / 2f - 15f, 4f)
+            SymbolBounds(
+                center,
+                SLD_NODE_WIDTH / 2f - 15f,
+                4f
+            )
 
         SldNodeType.PANEL,
         SldNodeType.LOAD ->
-            SymbolBounds(center, SLD_NODE_WIDTH / 2f - 20f, 21f)
+            SymbolBounds(
+                center,
+                SLD_NODE_WIDTH / 2f - 20f,
+                21f
+            )
 
         SldNodeType.BREAKER ->
             if (isBreakerHorizontal(node, network)) {
@@ -307,7 +346,11 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawArrowHead(
     color: Color,
     strokeWidth: Float
 ) {
-    val angle = atan2(tip.y - previous.y, tip.x - previous.x)
+    val angle = atan2(
+        tip.y - previous.y,
+        tip.x - previous.x
+    )
+
     val arrowLength = 10.dp.toPx()
     val wingAngle = Math.toRadians(150.0).toFloat()
 
@@ -345,8 +388,10 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawDirectedCable(
 
     val dx = end.x - start.x
     val dy = end.y - start.y
+
     val strokeWidth = 2.dp.toPx()
     val color = Color(0xFF263746)
+
     val path = Path()
     val arrowPrevious: Offset
 
@@ -370,8 +415,18 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawDirectedCable(
         arrowPrevious = Offset(end.x, midY)
     }
 
-    drawPath(path, color, style = Stroke(width = strokeWidth))
-    drawArrowHead(end, arrowPrevious, color, strokeWidth)
+    drawPath(
+        path,
+        color,
+        style = Stroke(width = strokeWidth)
+    )
+
+    drawArrowHead(
+        end,
+        arrowPrevious,
+        color,
+        strokeWidth
+    )
 }
 
 private fun nodeHitTest(
@@ -394,15 +449,33 @@ fun SldEditorScreen(
 ) {
     val arabic = language == AppLanguage.ARABIC
 
-    var network by remember { mutableStateOf(SldNetwork()) }
-    var selectedNodeId by remember { mutableStateOf<String?>(null) }
-    var connectionStartId by remember { mutableStateOf<String?>(null) }
-    var connectMode by remember { mutableStateOf(false) }
+    var network by remember {
+        mutableStateOf(SldNetwork())
+    }
+
+    var selectedNodeId by remember {
+        mutableStateOf<String?>(null)
+    }
+
+    var connectionStartId by remember {
+        mutableStateOf<String?>(null)
+    }
+
+    var connectMode by remember {
+        mutableStateOf(false)
+    }
+
     var connectionType by remember {
         mutableStateOf(SldConnectionType.CABLE)
     }
-    var showConnectionMenu by remember { mutableStateOf(false) }
-    var showNodeDialog by remember { mutableStateOf(false) }
+
+    var showConnectionMenu by remember {
+        mutableStateOf(false)
+    }
+
+    var showNodeDialog by remember {
+        mutableStateOf(false)
+    }
 
     var status by remember {
         mutableStateOf(
@@ -414,7 +487,9 @@ fun SldEditorScreen(
         )
     }
 
-    var calculationSummary by remember { mutableStateOf<String?>(null) }
+    var calculationSummary by remember {
+        mutableStateOf<String?>(null)
+    }
 
     val selectedNode = network.nodes.firstOrNull {
         it.id == selectedNodeId
@@ -427,7 +502,9 @@ fun SldEditorScreen(
     fun addNode(type: SldNodeType) {
         if (
             type == SldNodeType.SOURCE &&
-            network.nodes.any { it.type == SldNodeType.SOURCE }
+            network.nodes.any {
+                it.type == SldNodeType.SOURCE
+            }
         ) {
             status = if (arabic) {
                 "يوجد مصدر بالفعل. لا تضف مصدرًا آخر قبل تحديد نظام تشغيل المصادر."
@@ -501,7 +578,10 @@ fun SldEditorScreen(
             }
         )
 
-        network = network.copy(nodes = network.nodes + node)
+        network = network.copy(
+            nodes = network.nodes + node
+        )
+
         selectedNodeId = node.id
         connectionStartId = null
         calculationSummary = null
@@ -513,14 +593,22 @@ fun SldEditorScreen(
         }
     }
 
-    fun connectNodes(firstId: String, secondId: String) {
+    /*
+     * Returns true only when a connection has actually been added.
+     * The caller uses this result to preserve the first selected node
+     * when a connection attempt is rejected.
+     */
+    fun connectNodes(
+        firstId: String,
+        secondId: String
+    ): Boolean {
         if (firstId == secondId) {
             status = if (arabic) {
                 "لا يمكن توصيل العنصر بنفسه."
             } else {
                 "An element cannot connect to itself."
             }
-            return
+            return false
         }
 
         val first = network.nodes.firstOrNull {
@@ -537,16 +625,20 @@ fun SldEditorScreen(
             } else {
                 "Equipment not found. Select both elements again."
             }
-            return
+            return false
         }
 
         val duplicate = network.connections.any { existing ->
             existing.connectionType == connectionType &&
                 (
-                    existing.fromNodeId == firstId &&
-                        existing.toNodeId == secondId ||
-                        existing.fromNodeId == secondId &&
-                        existing.toNodeId == firstId
+                    (
+                        existing.fromNodeId == firstId &&
+                            existing.toNodeId == secondId
+                        ) ||
+                        (
+                            existing.fromNodeId == secondId &&
+                                existing.toNodeId == firstId
+                            )
                     )
         }
 
@@ -556,7 +648,7 @@ fun SldEditorScreen(
             } else {
                 "A connection of this type already exists between these elements."
             }
-            return
+            return false
         }
 
         if (
@@ -568,7 +660,7 @@ fun SldEditorScreen(
             } else {
                 "BUSBAR is only valid between PANEL–BUS, BUS–BREAKER, or PANEL–BREAKER."
             }
-            return
+            return false
         }
 
         val connection = SldConnection(
@@ -605,6 +697,8 @@ fun SldEditorScreen(
         } else {
             "Connected ${first.name} to ${second.name}. Arrow points from first to second."
         }
+
+        return true
     }
 
     fun handleNodeTap(nodeId: String) {
@@ -639,8 +733,11 @@ fun SldEditorScreen(
             return
         }
 
-        connectNodes(start, nodeId)
-        connectionStartId = null
+        val connected = connectNodes(start, nodeId)
+
+        if (connected) {
+            connectionStartId = null
+        }
     }
 
     fun moveNode(
@@ -670,13 +767,14 @@ fun SldEditorScreen(
 
     val currentNetwork by rememberUpdatedState(network)
 
-    val currentMoveNode by rememberUpdatedState<(String, Float, Float) -> Unit> {
-            id, dx, dy ->
+    val currentMoveNode by rememberUpdatedState<
+        (String, Float, Float) -> Unit
+    > { id, dx, dy ->
         moveNode(id, dx, dy)
     }
 
     val currentHandleNodeTap by rememberUpdatedState<(String) -> Unit> {
-            id ->
+        id ->
         handleNodeTap(id)
     }
 
@@ -690,7 +788,10 @@ fun SldEditorScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(
+                    horizontal = 8.dp,
+                    vertical = 6.dp
+                ),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (onBack != null) {
@@ -708,7 +809,9 @@ fun SldEditorScreen(
                 modifier = Modifier.padding(horizontal = 8.dp)
             )
 
-            Column(modifier = Modifier.weight(1f)) {
+            Column(
+                modifier = Modifier.weight(1f)
+            ) {
                 Text(
                     if (arabic) {
                         "مصمم المخطط الأحادي SLD"
@@ -732,7 +835,9 @@ fun SldEditorScreen(
             Button(
                 onClick = {
                     val gate =
-                        SldEngineeringFacade.checkEngineeringTopology(network)
+                        SldEngineeringFacade.checkEngineeringTopology(
+                            network
+                        )
 
                     if (!gate.valid) {
                         calculationSummary = null
@@ -745,7 +850,9 @@ fun SldEditorScreen(
                     } else {
                         try {
                             val result =
-                                SldEngineeringFacade.calculateUpstream(network)
+                                SldEngineeringFacade.calculateUpstream(
+                                    network
+                                )
 
                             calculationSummary = buildString {
                                 appendLine(
@@ -758,37 +865,51 @@ fun SldEditorScreen(
 
                                 appendLine(
                                     "${if (arabic) "الحمل المتصل" else "Connected load"}: " +
-                                        "%.2f kW".format(result.totalConnectedKw)
+                                        "%.2f kW".format(
+                                            result.totalConnectedKw
+                                        )
                                 )
 
                                 appendLine(
                                     "${if (arabic) "حمل الطلب" else "Demand load"}: " +
-                                        "%.2f kW".format(result.totalDemandKw)
+                                        "%.2f kW".format(
+                                            result.totalDemandKw
+                                        )
                                 )
 
                                 appendLine(
                                     "${if (arabic) "القدرة الظاهرية" else "Apparent power"}: " +
-                                        "%.2f kVA".format(result.totalKva)
+                                        "%.2f kVA".format(
+                                            result.totalKva
+                                        )
                                 )
 
                                 appendLine(
                                     "${if (arabic) "تيار المصدر" else "Source current"}: " +
-                                        "%.2f A".format(result.sourceCurrentA)
+                                        "%.2f A".format(
+                                            result.sourceCurrentA
+                                        )
                                 )
 
                                 appendLine(
                                     "${if (arabic) "القاطع الرئيسي المقترح" else "Recommended main breaker"}: " +
-                                        "%.0f A".format(result.recommendedMainBreakerA)
+                                        "%.0f A".format(
+                                            result.recommendedMainBreakerA
+                                        )
                                 )
 
                                 appendLine(
                                     "${if (arabic) "المحول المقترح" else "Recommended transformer"}: " +
-                                        "%.0f kVA".format(result.recommendedTransformerKva)
+                                        "%.0f kVA".format(
+                                            result.recommendedTransformerKva
+                                        )
                                 )
 
                                 appendLine(
                                     "${if (arabic) "أقصى هبوط جهد" else "Maximum voltage drop"}: " +
-                                        "%.3f %%".format(result.maximumVoltageDropPercent)
+                                        "%.3f %%".format(
+                                            result.maximumVoltageDropPercent
+                                        )
                                 )
 
                                 if (result.warnings.isNotEmpty()) {
@@ -831,7 +952,9 @@ fun SldEditorScreen(
 
                 Spacer(Modifier.width(6.dp))
 
-                Text(if (arabic) "حساب" else "Calculate")
+                Text(
+                    if (arabic) "حساب" else "Calculate"
+                )
             }
         }
 
@@ -839,13 +962,18 @@ fun SldEditorScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp, vertical = 4.dp),
+                .padding(
+                    horizontal = 8.dp,
+                    vertical = 4.dp
+                ),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             SldNodeType.values().forEach { type ->
                 OutlinedButton(
-                    onClick = { addNode(type) }
+                    onClick = {
+                        addNode(type)
+                    }
                 ) {
                     Icon(
                         Icons.Outlined.Add,
@@ -854,13 +982,17 @@ fun SldEditorScreen(
 
                     Spacer(Modifier.width(4.dp))
 
-                    Text(sldTypeLabel(type, arabic))
+                    Text(
+                        sldTypeLabel(type, arabic)
+                    )
                 }
             }
 
             Box {
                 OutlinedButton(
-                    onClick = { showConnectionMenu = true }
+                    onClick = {
+                        showConnectionMenu = true
+                    }
                 ) {
                     Icon(
                         Icons.Outlined.AccountTree,
@@ -897,7 +1029,11 @@ fun SldEditorScreen(
                     DropdownMenuItem(
                         text = {
                             Text(
-                                if (arabic) "مغذي كابل" else "Cable feeder"
+                                if (arabic) {
+                                    "مغذي كابل"
+                                } else {
+                                    "Cable feeder"
+                                }
                             )
                         },
                         onClick = {
@@ -948,9 +1084,17 @@ fun SldEditorScreen(
             ) {
                 Text(
                     if (connectMode) {
-                        if (arabic) "إنهاء التوصيل" else "Finish connecting"
+                        if (arabic) {
+                            "إنهاء التوصيل"
+                        } else {
+                            "Finish connecting"
+                        }
                     } else {
-                        if (arabic) "بدء التوصيل" else "Connect"
+                        if (arabic) {
+                            "بدء التوصيل"
+                        } else {
+                            "Connect"
+                        }
                     }
                 )
             }
@@ -958,7 +1102,9 @@ fun SldEditorScreen(
             OutlinedButton(
                 onClick = {
                     if (network.nodes.isNotEmpty()) {
-                        val arranged = SldAutoLayoutEngine.arrange(network)
+                        val arranged =
+                            SldAutoLayoutEngine.arrange(network)
+
                         network = arranged.network
                         calculationSummary = null
                         connectionStartId = null
@@ -978,19 +1124,26 @@ fun SldEditorScreen(
 
                 Spacer(Modifier.width(4.dp))
 
-                Text(if (arabic) "ترتيب آلي" else "Auto layout")
+                Text(
+                    if (arabic) "ترتيب آلي" else "Auto layout"
+                )
             }
         }
 
         Card(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 4.dp),
+                .padding(
+                    horizontal = 8.dp,
+                    vertical = 4.dp
+                ),
             colors = CardDefaults.cardColors(
                 containerColor = MaterialTheme.colorScheme.surfaceVariant
             )
         ) {
-            Column(Modifier.padding(10.dp)) {
+            Column(
+                Modifier.padding(10.dp)
+            ) {
                 Text(
                     status,
                     style = MaterialTheme.typography.bodyMedium
@@ -1012,7 +1165,10 @@ fun SldEditorScreen(
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                    .padding(
+                        horizontal = 8.dp,
+                        vertical = 4.dp
+                    )
             ) {
                 Text(
                     summary,
@@ -1024,7 +1180,10 @@ fun SldEditorScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 2.dp),
+                .padding(
+                    horizontal = 8.dp,
+                    vertical = 2.dp
+                ),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -1039,7 +1198,9 @@ fun SldEditorScreen(
 
             OutlinedButton(
                 enabled = selectedNode != null,
-                onClick = { showNodeDialog = true }
+                onClick = {
+                    showNodeDialog = true
+                }
             ) {
                 Icon(
                     Icons.Outlined.Edit,
@@ -1048,7 +1209,9 @@ fun SldEditorScreen(
 
                 Spacer(Modifier.width(4.dp))
 
-                Text(if (arabic) "تعديل" else "Edit")
+                Text(
+                    if (arabic) "تعديل" else "Edit"
+                )
             }
 
             OutlinedButton(
@@ -1086,7 +1249,9 @@ fun SldEditorScreen(
 
                 Spacer(Modifier.width(4.dp))
 
-                Text(if (arabic) "حذف" else "Delete")
+                Text(
+                    if (arabic) "حذف" else "Delete"
+                )
             }
         }
 
@@ -1122,6 +1287,7 @@ fun SldEditorScreen(
 
                                 val startX =
                                     down.position.x / density.density
+
                                 val startY =
                                     down.position.y / density.density
 
@@ -1134,10 +1300,14 @@ fun SldEditorScreen(
                                 var dragging = false
                                 var totalDx = 0f
                                 var totalDy = 0f
+
                                 var lastX = down.position.x
                                 var lastY = down.position.y
 
-                                if (hit != null && !currentConnectMode) {
+                                if (
+                                    hit != null &&
+                                    !currentConnectMode
+                                ) {
                                     selectedNodeId = hit.id
                                 }
 
@@ -1157,8 +1327,11 @@ fun SldEditorScreen(
                                         break
                                     }
 
-                                    val dx = change.position.x - lastX
-                                    val dy = change.position.y - lastY
+                                    val dx =
+                                        change.position.x - lastX
+
+                                    val dy =
+                                        change.position.y - lastY
 
                                     lastX = change.position.x
                                     lastY = change.position.y
@@ -1169,6 +1342,8 @@ fun SldEditorScreen(
                                     val touchSlopPx =
                                         viewConfiguration.touchSlop
 
+                                    var justStartedDragging = false
+
                                     if (
                                         !dragging &&
                                         totalDx * totalDx +
@@ -1176,6 +1351,7 @@ fun SldEditorScreen(
                                         touchSlopPx * touchSlopPx
                                     ) {
                                         dragging = true
+                                        justStartedDragging = true
                                     }
 
                                     if (
@@ -1183,11 +1359,35 @@ fun SldEditorScreen(
                                         hit != null &&
                                         !currentConnectMode
                                     ) {
+                                        /*
+                                         * On the first drag event, apply the
+                                         * accumulated displacement from the
+                                         * original down position. On later
+                                         * events, apply only the incremental
+                                         * displacement.
+                                         */
+                                        val moveDx = if (
+                                            justStartedDragging
+                                        ) {
+                                            totalDx
+                                        } else {
+                                            dx
+                                        }
+
+                                        val moveDy = if (
+                                            justStartedDragging
+                                        ) {
+                                            totalDy
+                                        } else {
+                                            dy
+                                        }
+
                                         currentMoveNode(
                                             hit.id,
-                                            dx / density.density,
-                                            dy / density.density
+                                            moveDx / density.density,
+                                            moveDy / density.density
                                         )
+
                                         change.consume()
                                     }
                                 }
@@ -1206,6 +1406,7 @@ fun SldEditorScreen(
                             Offset(gridX, size.height),
                             1f
                         )
+
                         gridX += gridStep
                     }
 
@@ -1218,10 +1419,14 @@ fun SldEditorScreen(
                             Offset(size.width, gridY),
                             1f
                         )
+
                         gridY += gridStep
                     }
 
-                    val nodesById = network.nodes.associateBy { it.id }
+                    val nodesById = network.nodes.associateBy {
+                        it.id
+                    }
+
                     val panelGeometries =
                         buildPanelDrawingGeometry(network)
 
@@ -1233,10 +1438,18 @@ fun SldEditorScreen(
                                 geometry.top.dp.toPx()
                             ),
                             size = Size(
-                                (geometry.right - geometry.left).dp.toPx(),
-                                (geometry.bottom - geometry.top).dp.toPx()
+                                (
+                                    geometry.right -
+                                        geometry.left
+                                    ).dp.toPx(),
+                                (
+                                    geometry.bottom -
+                                        geometry.top
+                                    ).dp.toPx()
                             ),
-                            style = Stroke(width = 2.dp.toPx())
+                            style = Stroke(
+                                width = 2.dp.toPx()
+                            )
                         )
 
                         drawLine(
@@ -1252,26 +1465,42 @@ fun SldEditorScreen(
                             5.dp.toPx()
                         )
 
-                        geometry.breakerIds.forEach breakerLoop@{ breakerId ->
+                        geometry.breakerIds.forEach breakerLoop@{
+                            breakerId ->
+
                             val breaker = nodesById[breakerId]
                                 ?: return@breakerLoop
 
                             val branchX =
-                                (breaker.x + SLD_NODE_WIDTH / 2f).dp.toPx()
+                                (
+                                    breaker.x +
+                                        SLD_NODE_WIDTH / 2f
+                                    ).dp.toPx()
 
                             val branchY =
-                                (breaker.y + SLD_SYMBOL_CENTER_Y).dp.toPx()
+                                (
+                                    breaker.y +
+                                        SLD_SYMBOL_CENTER_Y
+                                    ).dp.toPx()
 
                             drawLine(
                                 Color(0xFFB66A16),
-                                Offset(branchX, geometry.busY.dp.toPx()),
-                                Offset(branchX, branchY),
+                                Offset(
+                                    branchX,
+                                    geometry.busY.dp.toPx()
+                                ),
+                                Offset(
+                                    branchX,
+                                    branchY
+                                ),
                                 3.dp.toPx()
                             )
                         }
                     }
 
-                    network.connections.forEach connectionLoop@{ connection ->
+                    network.connections.forEach connectionLoop@{
+                        connection ->
+
                         if (
                             connection.connectionType ==
                             SldConnectionType.BUSBAR
@@ -1279,18 +1508,25 @@ fun SldEditorScreen(
                             return@connectionLoop
                         }
 
-                        val from = nodesById[connection.fromNodeId]
-                            ?: return@connectionLoop
+                        val from = nodesById[
+                            connection.fromNodeId
+                        ] ?: return@connectionLoop
 
-                        val to = nodesById[connection.toNodeId]
-                            ?: return@connectionLoop
+                        val to = nodesById[
+                            connection.toNodeId
+                        ] ?: return@connectionLoop
 
-                        drawDirectedCable(from, to, network)
+                        drawDirectedCable(
+                            from,
+                            to,
+                            network
+                        )
                     }
 
                     network.nodes.forEach { node ->
                         val left = node.x.dp.toPx()
                         val top = node.y.dp.toPx()
+
                         val w = SLD_NODE_WIDTH.dp.toPx()
                         val h = SLD_NODE_HEIGHT.dp.toPx()
 
@@ -1299,20 +1535,32 @@ fun SldEditorScreen(
                             top + SLD_SYMBOL_CENTER_Y.dp.toPx()
                         )
 
-                        val selected = node.id == selectedNodeId
+                        val selected =
+                            node.id == selectedNodeId
+
                         val connectionStart =
                             node.id == connectionStartId
 
                         val border = when {
-                            connectionStart -> Color(0xFF008577)
-                            selected -> Color(0xFF1976D2)
-                            else -> Color(0xFF34495E)
+                            connectionStart ->
+                                Color(0xFF008577)
+
+                            selected ->
+                                Color(0xFF1976D2)
+
+                            else ->
+                                Color(0xFF34495E)
                         }
 
                         val fill = when {
-                            connectionStart -> Color(0xFFD5F5F0)
-                            selected -> Color(0xFFE3F2FD)
-                            else -> Color.White
+                            connectionStart ->
+                                Color(0xFFD5F5F0)
+
+                            selected ->
+                                Color(0xFFE3F2FD)
+
+                            else ->
+                                Color.White
                         }
 
                         when (node.type) {
@@ -1328,7 +1576,9 @@ fun SldEditorScreen(
                                     border,
                                     25.dp.toPx(),
                                     center,
-                                    style = Stroke(2.dp.toPx())
+                                    style = Stroke(
+                                        2.dp.toPx()
+                                    )
                                 )
 
                                 drawLine(
@@ -1344,7 +1594,10 @@ fun SldEditorScreen(
                                     2.dp.toPx()
                                 )
 
-                                if (node.type == SldNodeType.SOURCE) {
+                                if (
+                                    node.type ==
+                                    SldNodeType.SOURCE
+                                ) {
                                     drawLine(
                                         border,
                                         Offset(
@@ -1368,7 +1621,9 @@ fun SldEditorScreen(
                                         center.x - 13.dp.toPx(),
                                         center.y
                                     ),
-                                    style = Stroke(2.dp.toPx())
+                                    style = Stroke(
+                                        2.dp.toPx()
+                                    )
                                 )
 
                                 drawCircle(
@@ -1378,7 +1633,9 @@ fun SldEditorScreen(
                                         center.x + 13.dp.toPx(),
                                         center.y
                                     ),
-                                    style = Stroke(2.dp.toPx())
+                                    style = Stroke(
+                                        2.dp.toPx()
+                                    )
                                 )
                             }
 
@@ -1399,7 +1656,10 @@ fun SldEditorScreen(
 
                             SldNodeType.BREAKER -> {
                                 val horizontal =
-                                    isBreakerHorizontal(node, network)
+                                    isBreakerHorizontal(
+                                        node,
+                                        network
+                                    )
 
                                 val bw = if (horizontal) {
                                     50.dp.toPx()
@@ -1428,7 +1688,9 @@ fun SldEditorScreen(
                                     border,
                                     rectTopLeft,
                                     Size(bw, bh),
-                                    style = Stroke(2.dp.toPx())
+                                    style = Stroke(
+                                        2.dp.toPx()
+                                    )
                                 )
 
                                 drawLine(
@@ -1457,19 +1719,30 @@ fun SldEditorScreen(
                                     42.dp.toPx()
                                 )
 
-                                drawRect(fill, rect, rectSize)
+                                drawRect(
+                                    fill,
+                                    rect,
+                                    rectSize
+                                )
 
                                 drawRect(
                                     border,
                                     rect,
                                     rectSize,
-                                    style = Stroke(2.dp.toPx())
+                                    style = Stroke(
+                                        2.dp.toPx()
+                                    )
                                 )
                             }
                         }
 
                         val paint = AndroidPaint().apply {
-                            color = android.graphics.Color.rgb(30, 41, 51)
+                            color = android.graphics.Color.rgb(
+                                30,
+                                41,
+                                51
+                            )
+
                             textSize = 13.dp.toPx()
                             textAlign = AndroidPaint.Align.CENTER
                             isAntiAlias = true
@@ -1500,7 +1773,8 @@ fun SldEditorScreen(
                                     "Rating not set"
                                 }
 
-                            else -> "${node.voltage.toInt()} V"
+                            else ->
+                                "${node.voltage.toInt()} V"
                         }
 
                         paint.textSize = 11.dp.toPx()
@@ -1523,7 +1797,9 @@ fun SldEditorScreen(
                                     w + 8.dp.toPx(),
                                     h + 8.dp.toPx()
                                 ),
-                                style = Stroke(2.dp.toPx())
+                                style = Stroke(
+                                    2.dp.toPx()
+                                )
                             )
                         }
                     }
@@ -1542,7 +1818,11 @@ fun SldEditorScreen(
             onSave = { updated ->
                 network = network.copy(
                     nodes = network.nodes.map {
-                        if (it.id == updated.id) updated else it
+                        if (it.id == updated.id) {
+                            updated
+                        } else {
+                            it
+                        }
                     }
                 )
 
@@ -1599,7 +1879,11 @@ private fun SldNodePropertiesDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                if (arabic) "بيانات العنصر" else "Equipment properties"
+                if (arabic) {
+                    "بيانات العنصر"
+                } else {
+                    "Equipment properties"
+                }
             )
         },
         text = {
@@ -1611,10 +1895,16 @@ private fun SldNodePropertiesDialog(
             ) {
                 OutlinedTextField(
                     value = name,
-                    onValueChange = { name = it },
+                    onValueChange = {
+                        name = it
+                    },
                     label = {
                         Text(
-                            if (arabic) "الاسم / Tag" else "Name / Tag"
+                            if (arabic) {
+                                "الاسم"
+                            } else {
+                                "Name"
+                            }
                         )
                     },
                     singleLine = true
@@ -1622,10 +1912,16 @@ private fun SldNodePropertiesDialog(
 
                 OutlinedTextField(
                     value = voltage,
-                    onValueChange = { voltage = it },
+                    onValueChange = {
+                        voltage = it
+                    },
                     label = {
                         Text(
-                            if (arabic) "الجهد (V)" else "Voltage (V)"
+                            if (arabic) {
+                                "الجهد (V)"
+                            } else {
+                                "Voltage (V)"
+                            }
                         )
                     },
                     singleLine = true
@@ -1634,10 +1930,16 @@ private fun SldNodePropertiesDialog(
                 if (node.type == SldNodeType.LOAD) {
                     OutlinedTextField(
                         value = loadKw,
-                        onValueChange = { loadKw = it },
+                        onValueChange = {
+                            loadKw = it
+                        },
                         label = {
                             Text(
-                                if (arabic) "الحمل (kW)" else "Load (kW)"
+                                if (arabic) {
+                                    "الحمل (kW)"
+                                } else {
+                                    "Load (kW)"
+                                }
                             )
                         },
                         singleLine = true
@@ -1645,10 +1947,16 @@ private fun SldNodePropertiesDialog(
 
                     OutlinedTextField(
                         value = powerFactor,
-                        onValueChange = { powerFactor = it },
+                        onValueChange = {
+                            powerFactor = it
+                        },
                         label = {
                             Text(
-                                if (arabic) "معامل القدرة" else "Power factor"
+                                if (arabic) {
+                                    "معامل القدرة"
+                                } else {
+                                    "Power factor"
+                                }
                             )
                         },
                         singleLine = true
@@ -1658,7 +1966,9 @@ private fun SldNodePropertiesDialog(
                 if (node.type == SldNodeType.TRANSFORMER) {
                     OutlinedTextField(
                         value = ratedKva,
-                        onValueChange = { ratedKva = it },
+                        onValueChange = {
+                            ratedKva = it
+                        },
                         label = {
                             Text(
                                 if (arabic) {
@@ -1675,7 +1985,9 @@ private fun SldNodePropertiesDialog(
                 if (node.type == SldNodeType.BREAKER) {
                     OutlinedTextField(
                         value = ratedCurrent,
-                        onValueChange = { ratedCurrent = it },
+                        onValueChange = {
+                            ratedCurrent = it
+                        },
                         label = {
                             Text(
                                 if (arabic) {
@@ -1690,7 +2002,9 @@ private fun SldNodePropertiesDialog(
 
                     OutlinedTextField(
                         value = faultRating,
-                        onValueChange = { faultRating = it },
+                        onValueChange = {
+                            faultRating = it
+                        },
                         label = {
                             Text(
                                 if (arabic) {
@@ -1708,12 +2022,23 @@ private fun SldNodePropertiesDialog(
         confirmButton = {
             TextButton(
                 onClick = {
-                    val parsedVoltage = voltage.toDoubleOrNull()
-                    val parsedLoad = loadKw.toDoubleOrNull()
-                    val parsedPf = powerFactor.toDoubleOrNull()
-                    val parsedKva = ratedKva.toDoubleOrNull()
-                    val parsedCurrent = ratedCurrent.toDoubleOrNull()
-                    val parsedFault = faultRating.toDoubleOrNull()
+                    val parsedVoltage =
+                        voltage.toDoubleOrNull()
+
+                    val parsedLoad =
+                        loadKw.toDoubleOrNull()
+
+                    val parsedPf =
+                        powerFactor.toDoubleOrNull()
+
+                    val parsedKva =
+                        ratedKva.toDoubleOrNull()
+
+                    val parsedCurrent =
+                        ratedCurrent.toDoubleOrNull()
+
+                    val parsedFault =
+                        faultRating.toDoubleOrNull()
 
                     if (
                         name.isBlank() ||
@@ -1758,11 +2083,12 @@ private fun SldNodePropertiesDialog(
                     onSave(
                         node.copy(
                             name = name.trim(),
-                            tag = name.trim(),
                             voltage = parsedVoltage,
                             loadKw = parsedLoad ?: node.loadKw,
-                            powerFactor = parsedPf ?: node.powerFactor,
-                            ratedKva = parsedKva ?: node.ratedKva,
+                            powerFactor = parsedPf
+                                ?: node.powerFactor,
+                            ratedKva = parsedKva
+                                ?: node.ratedKva,
                             ratedCurrentA = parsedCurrent
                                 ?: node.ratedCurrentA,
                             breakerFrameA = parsedCurrent
@@ -1773,12 +2099,18 @@ private fun SldNodePropertiesDialog(
                     )
                 }
             ) {
-                Text(if (arabic) "حفظ" else "Save")
+                Text(
+                    if (arabic) "حفظ" else "Save"
+                )
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(if (arabic) "إلغاء" else "Cancel")
+            TextButton(
+                onClick = onDismiss
+            ) {
+                Text(
+                    if (arabic) "إلغاء" else "Cancel"
+                )
             }
         }
     )
@@ -1798,7 +2130,8 @@ private fun sldTypeLabel(
         SldNodeType.GENERATOR ->
             if (arabic) "مولد" else "Generator"
 
-        SldNodeType.BUS -> "Busbar"
+        SldNodeType.BUS ->
+            "Busbar"
 
         SldNodeType.PANEL ->
             if (arabic) "لوحة" else "Panel"
